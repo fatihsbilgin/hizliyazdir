@@ -1,0 +1,7 @@
+# Eski tasarım yedeği
+h_zl_yazd_r_gizlilik_odakl_kt_sistemi.html
+
+# Sistem ve geliştirme dosyaları
+node_modules/
+.DS_Store
+Thumbs.db
