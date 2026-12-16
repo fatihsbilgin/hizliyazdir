@@ -192,6 +192,7 @@
         $('btn-print-all').addEventListener('click', printAllDocs);
 
         $('mobile-file-input').addEventListener('change', handleMobileFilesSelected);
+        $('mobile-pdf-input').addEventListener('change', handleMobileFilesSelected);
         $('btn-sender-retry').addEventListener('click', () => {
             connectToReceiver();
         });
@@ -794,6 +795,24 @@
         const uploadLabel = $('mobile-upload-label');
         const fileInput = $('mobile-file-input');
         const uploadTitle = $('mobile-upload-title');
+        const pdfLabel = $('mobile-pdf-label');
+        const pdfInput = $('mobile-pdf-input');
+
+        const toggleUploadTargets = (enabled, titleText) => {
+            [uploadLabel, pdfLabel].forEach((lbl) => {
+                if (!lbl) return;
+                if (enabled) {
+                    lbl.classList.remove('cursor-not-allowed', 'opacity-50', 'pointer-events-none');
+                    lbl.classList.add('cursor-pointer');
+                } else {
+                    lbl.classList.add('cursor-not-allowed', 'opacity-50', 'pointer-events-none');
+                    lbl.classList.remove('cursor-pointer');
+                }
+            });
+            if (fileInput) fileInput.disabled = !enabled;
+            if (pdfInput) pdfInput.disabled = !enabled;
+            if (uploadTitle) uploadTitle.textContent = titleText;
+        };
 
         pill.classList.remove(
             'bg-amber-50', 'text-amber-700', 'border-amber-200/70',
@@ -807,32 +826,20 @@
             dot.classList.add('bg-emerald-500');
             statusText.textContent = 'Bağlı:';
             errorBox.classList.add('hidden');
-
-            uploadLabel.classList.remove('cursor-not-allowed', 'opacity-50', 'pointer-events-none');
-            uploadLabel.classList.add('cursor-pointer');
-            fileInput.disabled = false;
-            uploadTitle.textContent = 'Fotoğraf veya PDF Seç';
+            toggleUploadTargets(true, 'Fotoğraf Seç veya Çek');
         } else if (state === 'error') {
             pill.classList.add('bg-rose-50', 'text-rose-700', 'border-rose-200/70');
             dot.classList.add('bg-rose-500');
             statusText.textContent = 'Bağlantı Yok:';
             errorText.textContent = message || 'Bilgisayara ulaşılamadı. Bilgisayardaki sayfanın açık olduğundan emin olun.';
             errorBox.classList.remove('hidden');
-
-            uploadLabel.classList.add('cursor-not-allowed', 'opacity-50', 'pointer-events-none');
-            uploadLabel.classList.remove('cursor-pointer');
-            fileInput.disabled = true;
-            uploadTitle.textContent = 'Bağlantı kesildi';
+            toggleUploadTargets(false, 'Bağlantı kesildi');
         } else {
             pill.classList.add('bg-amber-50', 'text-amber-700', 'border-amber-200/70');
             dot.classList.add('bg-amber-500', 'animate-pulse');
             statusText.textContent = 'Bağlanıyor:';
             errorBox.classList.add('hidden');
-
-            uploadLabel.classList.add('cursor-not-allowed', 'opacity-50', 'pointer-events-none');
-            uploadLabel.classList.remove('cursor-pointer');
-            fileInput.disabled = true;
-            uploadTitle.textContent = 'Bağlantı bekleniyor...';
+            toggleUploadTargets(false, 'Bağlantı bekleniyor...');
         }
     }
 
