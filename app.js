@@ -9,6 +9,7 @@
     const IMAGE_OPTIMIZE_THRESHOLD = 1.5 * 1024 * 1024; // 1.5 MB üstü fotoğrafları optimize et
     const CONNECT_TIMEOUT_MS = 14000;
     const ACK_TIMEOUT_MS = 20000;
+    const AUTO_DELETE_MS = 10 * 60 * 1000; // 10 dakika sonra otomatik silme
 
     const ALLOWED_MIME_TYPES = new Set([
         'image/jpeg',
@@ -52,8 +53,9 @@
     let currentSessionId = '';
     let activeReceiverConns = new Set();
     let incomingTransfers = new Map();
-    let receivedDocs = []; // { id, kind: 'image'|'pdf', name, mimeType, size, blob, objectUrl, time, pageCount, thumbnailUrl }
+    let receivedDocs = []; // { id, kind: 'image'|'pdf', name, mimeType, size, blob, objectUrl, time, expiresAt, pageCount, thumbnailUrl }
     let activePrintObjectUrls = [];
+    let autoDeleteTimer = null;
 
     // Gönderici durumu
     let senderPeer = null;
@@ -62,7 +64,9 @@
     let senderTargetName = 'Bilgisayar';
     let senderConnectTimer = null;
     let isSending = false;
+    let isSenderExited = false;
     let pendingAcks = new Map();
+    let pendingExitResolve = null;
 
     // --- DOM YARDIMCILARI ---
     const $ = (id) => document.getElementById(id);
@@ -188,11 +192,12 @@
             startPeerReceiver();
             showToast('Yeni gizli QR kod oluşturuldu');
         });
-        $('btn-clear-all').addEventListener('click', clearAllDocs);
+        $('btn-clear-all').addEventListener('click', () => clearAllDocs(false));
         $('btn-print-all').addEventListener('click', printAllDocs);
 
         $('mobile-file-input').addEventListener('change', handleMobileFilesSelected);
         $('mobile-pdf-input').addEventListener('change', handleMobileFilesSelected);
+        $('btn-sender-exit').addEventListener('click', handleSenderExit);
         $('btn-sender-retry').addEventListener('click', () => {
             connectToReceiver();
         });
@@ -238,7 +243,33 @@
         showView('receiver-view');
         $('header-pc-name').textContent = pcName;
         $('qr-pc-name').textContent = pcName;
+        startAutoDeleteLoop();
         startPeerReceiver();
+    }
+
+    function startAutoDeleteLoop() {
+        if (autoDeleteTimer) clearInterval(autoDeleteTimer);
+        autoDeleteTimer = setInterval(purgeExpiredDocs, 15000);
+    }
+
+    function purgeExpiredDocs() {
+        if (receivedDocs.length === 0) return;
+        const now = Date.now();
+        let removedCount = 0;
+
+        receivedDocs = receivedDocs.filter((doc) => {
+            if (doc.expiresAt && now >= doc.expiresAt) {
+                if (doc.objectUrl) URL.revokeObjectURL(doc.objectUrl);
+                removedCount += 1;
+                return false;
+            }
+            return true;
+        });
+
+        renderGallery();
+        if (removedCount > 0) {
+            showToast(`${removedCount} belge 10 dakika dolduğu için otomatik silindi`);
+        }
     }
 
     function getShareUrl(sessionId) {
@@ -373,6 +404,18 @@
     async function handleIncomingData(conn, data) {
         if (!data || typeof data !== 'object') return;
 
+        if (data.type === 'session-exit') {
+            incomingTransfers.clear();
+            hideReceiverTransferBar();
+            clearAllDocs(true);
+            sendSafe(conn, { type: 'session-exit-ack' });
+            showToast('Telefon oturumu kapattı, tüm belgeler silindi');
+            setTimeout(() => {
+                startPeerReceiver();
+            }, 250);
+            return;
+        }
+
         if (data.type === 'file-start') {
             const { transferId, name, mimeType, size, totalChunks } = data;
             if (!transferId || !ALLOWED_MIME_TYPES.has(mimeType)) {
@@ -481,6 +524,7 @@
             blob,
             objectUrl,
             time: timeStr,
+            expiresAt: Date.now() + AUTO_DELETE_MS,
             pageCount: null,
             thumbnailUrl: null
         };
@@ -615,7 +659,10 @@
 
         const subEl = document.createElement('p');
         subEl.className = 'text-[11px] text-slate-400';
-        subEl.textContent = `${doc.time} • ${formatBytes(doc.size)}`;
+        const remainingMin = doc.expiresAt
+            ? Math.max(1, Math.ceil((doc.expiresAt - Date.now()) / 60000))
+            : 10;
+        subEl.textContent = `${doc.time} • ${formatBytes(doc.size)} • ${remainingMin} dk`;
 
         meta.appendChild(nameEl);
         meta.appendChild(subEl);
@@ -664,13 +711,15 @@
         renderGallery();
     }
 
-    function clearAllDocs() {
+    function clearAllDocs(silent = false) {
         receivedDocs.forEach((doc) => {
             if (doc.objectUrl) URL.revokeObjectURL(doc.objectUrl);
         });
         receivedDocs = [];
         renderGallery();
-        showToast('Tüm belgeler temizlendi');
+        if (!silent) {
+            showToast('Tüm belgeler temizlendi');
+        }
     }
 
     // --- YAZDIRMA MOTORU (FOTOĞRAF + ÇOK SAYFALI PDF) ---
@@ -852,6 +901,7 @@
     }
 
     function connectToReceiver() {
+        isSenderExited = false;
         clearTimeout(senderConnectTimer);
         if (senderPeer) {
             try { senderPeer.destroy(); } catch (_) {}
@@ -896,12 +946,17 @@
                     const resolver = pendingAcks.get(msg.transferId);
                     pendingAcks.delete(msg.transferId);
                     resolver.reject(new Error(msg.reason || 'Alıcı dosyayı reddetti.'));
+                } else if (msg.type === 'session-exit-ack' && pendingExitResolve) {
+                    const resolveExit = pendingExitResolve;
+                    pendingExitResolve = null;
+                    resolveExit();
                 }
             });
 
             senderConn.on('close', () => {
                 clearTimeout(senderConnectTimer);
                 rejectAllPendingAcks('Bağlantı kesildi.');
+                if (isSenderExited) return;
                 setSenderUiState('error', 'Bilgisayar ile bağlantı kesildi. Bilgisayardaki sekme kapanmış olabilir.');
             });
 
@@ -1131,6 +1186,60 @@
         if (successCount > 0) {
             showToast(`${successCount} belge bilgisayara iletildi!`);
         }
+    }
+
+    async function handleSenderExit() {
+        if (isSenderExited) return;
+        const exitBtn = $('btn-sender-exit');
+        if (exitBtn) {
+            exitBtn.disabled = true;
+            exitBtn.textContent = 'Siliniyor ve çıkılıyor...';
+        }
+
+        isSenderExited = true;
+        clearTimeout(senderConnectTimer);
+        rejectAllPendingAcks('Kullanıcı çıkış yaptı.');
+
+        if (senderConn && senderConn.open) {
+            await new Promise((resolve) => {
+                const timer = setTimeout(() => {
+                    pendingExitResolve = null;
+                    resolve();
+                }, 900);
+
+                pendingExitResolve = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+
+                try {
+                    senderConn.send({ type: 'session-exit' });
+                } catch (_) {
+                    clearTimeout(timer);
+                    pendingExitResolve = null;
+                    resolve();
+                }
+            });
+        }
+
+        if (senderConn) {
+            try { senderConn.close(); } catch (_) {}
+            senderConn = null;
+        }
+        if (senderPeer) {
+            try { senderPeer.destroy(); } catch (_) {}
+            senderPeer = null;
+        }
+
+        $('sender-sent-list').textContent = '';
+        $('sender-progress').classList.add('hidden');
+        $('sender-exit-wrap').classList.add('hidden');
+        $('sender-exited-box').classList.remove('hidden');
+
+        setSenderUiState('error', 'Oturum sonlandırıldı.');
+        $('sender-error-box').classList.add('hidden');
+        $('sender-status-text').textContent = 'Çıkış Yapıldı:';
+        showToast('Güvenli çıkış yapıldı, belgeler silindi');
     }
 
     document.addEventListener('DOMContentLoaded', initApp);
