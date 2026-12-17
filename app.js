@@ -3,6 +3,7 @@
 
     // --- YAPILANDIRMA ---
     const STORAGE_KEY_PC_NAME = 'hizliyazdir_pc_name';
+    const STORAGE_KEY_ORG_NAME = 'hizliyazdir_org_name';
     const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
     const CHUNK_SIZE = 48 * 1024; // 48 KB (iOS Safari + Chrome WebRTC için güvenli)
     const MAX_IMAGE_DIM = 2400; // A4 baskı için ~200-300 DPI kalite
@@ -60,6 +61,7 @@
 
     // --- UYGULAMA DURUMU ---
     let pcName = localStorage.getItem(STORAGE_KEY_PC_NAME) || '';
+    let orgName = localStorage.getItem(STORAGE_KEY_ORG_NAME) || '';
     let peer = null;
     let isPeerDestroying = false;
     let currentSessionId = '';
@@ -163,14 +165,18 @@
     function bindEvents() {
         $('pc-name-form').addEventListener('submit', (e) => {
             e.preventDefault();
-            const val = $('pc-name-input').value.trim();
-            if (!val) return;
-            pcName = val;
+            const pcVal = $('pc-name-input').value.trim();
+            const orgVal = $('org-name-input').value.trim();
+            if (!pcVal) return;
+            pcName = pcVal;
+            orgName = orgVal;
             localStorage.setItem(STORAGE_KEY_PC_NAME, pcName);
+            localStorage.setItem(STORAGE_KEY_ORG_NAME, orgName);
             initReceiverMode();
         });
 
         $('btn-open-settings').addEventListener('click', () => {
+            $('modal-org-name-input').value = orgName;
             $('modal-pc-name-input').value = pcName;
             $('settings-modal').classList.remove('hidden');
             $('modal-pc-name-input').focus();
@@ -188,15 +194,17 @@
 
         $('modal-pc-name-form').addEventListener('submit', (e) => {
             e.preventDefault();
-            const val = $('modal-pc-name-input').value.trim();
-            if (!val) return;
-            pcName = val;
+            const pcVal = $('modal-pc-name-input').value.trim();
+            const orgVal = $('modal-org-name-input').value.trim();
+            if (!pcVal) return;
+            pcName = pcVal;
+            orgName = orgVal;
             localStorage.setItem(STORAGE_KEY_PC_NAME, pcName);
-            $('header-pc-name').textContent = pcName;
-            $('qr-pc-name').textContent = pcName;
+            localStorage.setItem(STORAGE_KEY_ORG_NAME, orgName);
+            updateReceiverIdentityUi();
             generateQRCode(currentSessionId);
             $('settings-modal').classList.add('hidden');
-            showToast('Bilgisayar adı güncellendi');
+            showToast('Cihaz bilgileri güncellendi');
         });
 
         $('btn-copy-link').addEventListener('click', copyShareLink);
@@ -236,25 +244,42 @@
         const urlParams = new URLSearchParams(window.location.search);
         const targetPeerId = urlParams.get('send');
         const targetPcName = urlParams.get('name');
+        const targetOrgName = urlParams.get('org');
 
         if (targetPeerId) {
-            initSenderMode(targetPeerId.trim(), (targetPcName || 'Bilgisayar').trim().slice(0, 30));
+            initSenderMode(
+                targetPeerId.trim(),
+                (targetPcName || 'Bilgisayar').trim().slice(0, 30),
+                (targetOrgName || '').trim().slice(0, 50)
+            );
             return;
         }
 
         if (!pcName) {
             showView('setup-view');
-            $('pc-name-input').focus();
+            $('org-name-input').focus();
         } else {
             initReceiverMode();
         }
     }
 
     // --- 2. ALICI (BİLGİSAYAR) MODU ---
-    function initReceiverMode() {
-        showView('receiver-view');
+    function updateReceiverIdentityUi() {
         $('header-pc-name').textContent = pcName;
         $('qr-pc-name').textContent = pcName;
+        const qrOrg = $('qr-org-name');
+        if (orgName) {
+            qrOrg.textContent = orgName;
+            qrOrg.classList.remove('hidden');
+        } else {
+            qrOrg.textContent = '';
+            qrOrg.classList.add('hidden');
+        }
+    }
+
+    function initReceiverMode() {
+        showView('receiver-view');
+        updateReceiverIdentityUi();
         startAutoDeleteLoop();
         startPeerReceiver();
     }
@@ -286,7 +311,11 @@
 
     function getShareUrl(sessionId) {
         const baseUrl = window.location.href.split('?')[0].split('#')[0];
-        return `${baseUrl}?send=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(pcName)}`;
+        let url = `${baseUrl}?send=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(pcName)}`;
+        if (orgName) {
+            url += `&org=${encodeURIComponent(orgName)}`;
+        }
+        return url;
     }
 
     function generateQRCode(sessionId) {
@@ -955,11 +984,22 @@
         }
     }
 
-    function initSenderMode(targetId, targetName) {
+    function initSenderMode(targetId, targetName, targetOrg = '') {
         senderTargetId = targetId;
         senderTargetName = targetName;
         showView('sender-view');
         $('sender-target-name').textContent = targetName;
+
+        const orgBadge = $('sender-org-badge');
+        const orgText = $('sender-org-name');
+        if (targetOrg) {
+            orgText.textContent = targetOrg;
+            orgBadge.classList.remove('hidden');
+        } else {
+            orgText.textContent = '';
+            orgBadge.classList.add('hidden');
+        }
+
         connectToReceiver();
     }
 
