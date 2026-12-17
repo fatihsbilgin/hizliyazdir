@@ -10,6 +10,7 @@
     const CONNECT_TIMEOUT_MS = 14000;
     const ACK_TIMEOUT_MS = 20000;
     const AUTO_DELETE_MS = 10 * 60 * 1000; // 10 dakika sonra otomatik silme
+    const MAX_DOCS_IN_GALLERY = 30; // Bellek koruması için oturum içi maksimum belge sınırı
 
     const ALLOWED_MIME_TYPES = new Set([
         'image/jpeg',
@@ -323,6 +324,19 @@
         });
 
         peer.on('connection', (conn) => {
+            if (activeReceiverConns.size >= 1) {
+                conn.on('open', () => {
+                    sendSafe(conn, {
+                        type: 'connection-rejected',
+                        reason: 'Bu oturuma zaten başka bir telefon bağlı.'
+                    });
+                    setTimeout(() => {
+                        try { conn.close(); } catch (_) {}
+                    }, 150);
+                });
+                return;
+            }
+
             activeReceiverConns.add(conn);
             setReceiverStatus('connected', 'Telefon Bağlandı');
             showToast('Telefon bağlandı!');
@@ -418,6 +432,10 @@
 
         if (data.type === 'file-start') {
             const { transferId, name, mimeType, size, totalChunks } = data;
+            if (receivedDocs.length >= MAX_DOCS_IN_GALLERY) {
+                sendSafe(conn, { type: 'file-error', transferId, reason: 'Maksimum belge sınırına (30) ulaşıldı. Önce eskileri temizleyin.' });
+                return;
+            }
             if (!transferId || !ALLOWED_MIME_TYPES.has(mimeType)) {
                 sendSafe(conn, { type: 'file-error', transferId, reason: 'Desteklenmeyen dosya türü.' });
                 return;
@@ -483,22 +501,48 @@
 
             const blob = new Blob(transfer.chunks, { type: transfer.mimeType });
 
-            // PDF magic-byte doğrulaması (%PDF-)
-            if (transfer.mimeType === 'application/pdf') {
-                const headerBuf = await blob.slice(0, 5).arrayBuffer();
-                const headerStr = new TextDecoder().decode(headerBuf);
-                if (!headerStr.startsWith('%PDF-')) {
-                    hideReceiverTransferBar();
-                    sendSafe(conn, { type: 'file-error', transferId: data.transferId, reason: 'Geçersiz PDF dosyası.' });
-                    showToast('Geçersiz PDF dosyası reddedildi.');
-                    return;
-                }
+            const isValidFileHeader = await verifyMagicBytes(blob, transfer.mimeType);
+            if (!isValidFileHeader) {
+                hideReceiverTransferBar();
+                sendSafe(conn, { type: 'file-error', transferId: data.transferId, reason: 'Dosya içeriği türüyle eşleşmiyor.' });
+                showToast('Geçersiz veya bozuk dosya reddedildi.');
+                return;
             }
 
             hideReceiverTransferBar();
             addDocToGallery(blob, transfer.name, transfer.mimeType);
             sendSafe(conn, { type: 'file-ack', transferId: data.transferId });
             showToast(`Yeni belge alındı: ${transfer.name}`);
+        }
+    }
+
+    async function verifyMagicBytes(blob, mimeType) {
+        try {
+            const buf = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+            if (mimeType === 'application/pdf') {
+                return buf.length >= 5 &&
+                    buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46 && buf[4] === 0x2D; // %PDF-
+            }
+            if (mimeType === 'image/jpeg') {
+                return buf.length >= 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+            }
+            if (mimeType === 'image/png') {
+                return buf.length >= 8 &&
+                    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47 &&
+                    buf[4] === 0x0D && buf[5] === 0x0A && buf[6] === 0x1A && buf[7] === 0x0A;
+            }
+            if (mimeType === 'image/gif') {
+                return buf.length >= 4 &&
+                    buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38; // GIF8
+            }
+            if (mimeType === 'image/webp') {
+                return buf.length >= 12 &&
+                    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && // RIFF
+                    buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50; // WEBP
+            }
+            return false;
+        } catch (_) {
+            return false;
         }
     }
 
@@ -946,6 +990,10 @@
                     const resolver = pendingAcks.get(msg.transferId);
                     pendingAcks.delete(msg.transferId);
                     resolver.reject(new Error(msg.reason || 'Alıcı dosyayı reddetti.'));
+                } else if (msg.type === 'connection-rejected') {
+                    isSenderExited = true;
+                    clearTimeout(senderConnectTimer);
+                    setSenderUiState('error', msg.reason || 'Bu oturuma zaten başka bir cihaz bağlı.');
                 } else if (msg.type === 'session-exit-ack' && pendingExitResolve) {
                     const resolveExit = pendingExitResolve;
                     pendingExitResolve = null;
